@@ -1,0 +1,85 @@
+{
+  "name": "food-mix-manufacturing",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Manufacturing management system for a small food-mix business",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "setup": "tsx scripts/setup.ts",
+    "setup:owner": "tsx scripts/setup-owner.ts",
+    "owner:password": "tsx scripts/setup-owner.ts --reset",
+    "db:start": "tsx scripts/local-db.ts start",
+    "db:stop": "tsx scripts/local-db.ts stop",
+    "db:status": "tsx scripts/local-db.ts status",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:seed": "tsx prisma/seed.ts",
+    "db:reconcile": "tsx scripts/reconcile.ts",
+    "db:backup": "tsx scripts/backup.ts backup",
+    "db:restore": "tsx scripts/backup.ts restore",
+    "docs:db": "tsx scripts/generate-db-docs.ts",
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node scripts/vitest.mjs run",
+    "test:unit": "node scripts/vitest.mjs run --project unit",
+    "test:integration": "node scripts/vitest.mjs run --project integration",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@fontsource-variable/figtree": "^5.3.1",
+    "@fontsource/caveat-brush": "^5.3.1",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3.0.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "decimal.js": "^10.6.0",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "lucide-react": "^1.95.0",
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "radix-ui": "^1.9.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "server-only": "^0.0.1",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "embedded-postgres": "^18.7.0-beta.19",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.3",
+    "prisma": "^7.10.1",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "^0.12.5",
+      "uuid": "^11.1.1"
+    },
+    "prisma": {
+      "mysql2": "^3.27.0"
+    },
+    "@prisma/config": {
+      "effect": "^3.22.1"
+    }
+  }
+}

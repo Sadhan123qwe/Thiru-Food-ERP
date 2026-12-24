@@ -1,0 +1,38 @@
+# Needs DB_PASSWORD (letters and digits) in .env. See "Docker" in README.md.
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: foods
+      POSTGRES_DB: foods
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U foods -d foods"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  setup:
+    build: { context: ., target: setup }
+    environment: &app-environment
+      DATABASE_URL: postgresql://foods:${DB_PASSWORD}@db:5432/foods?schema=public
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Asia/Kolkata}
+    depends_on:
+      db: { condition: service_healthy }
+
+  app:
+    build: { context: ., target: app }
+    restart: unless-stopped
+    environment: *app-environment
+    ports:
+      - "3000:3000"
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+volumes:
+  db-data:

@@ -1,0 +1,932 @@
+// Food Mix Manufacturing Management System - data model.
+//
+// Constraints Prisma cannot express (CHECKs, partial unique indexes and the
+// append-only ledger triggers) live in prisma/migrations/*_integrity_rules.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────── Enums ───────────────────────────────
+
+enum UserRole {
+  OWNER
+  EMPLOYEE
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum UnitDimension {
+  MASS
+  VOLUME
+  COUNT
+}
+
+enum PurchaseStatus {
+  DRAFT
+  POSTED
+  CANCELLED
+}
+
+enum StockBucket {
+  STORE
+  PRODUCTION
+}
+
+enum MaterialMovementType {
+  PURCHASE
+  ISSUE_TO_PRODUCTION
+  RETURN_FROM_PRODUCTION
+  CONSUMPTION
+  WASTAGE
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  REVERSAL
+}
+
+enum AdjustmentReason {
+  OPENING_STOCK
+  STOCK_COUNT
+  DAMAGED
+  EXPIRED
+  OTHER
+}
+
+enum ProductStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum RecipeStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum PlanStatus {
+  DRAFT
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum OrderStatus {
+  DRAFT
+  PLANNED
+  MATERIALS_ISSUED
+  IN_PROGRESS
+  PARTIALLY_COMPLETED
+  COMPLETED
+  CANCELLED
+}
+
+enum OrderPriority {
+  LOW
+  NORMAL
+  HIGH
+}
+
+enum MaterialIssueStatus {
+  DRAFT
+  POSTED
+  CANCELLED
+}
+
+enum ReportStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+/// Packets wait in HELD until the owner approves the report that made them.
+enum PacketBucket {
+  HELD
+  AVAILABLE
+}
+
+enum FinishedGoodsMovementType {
+  PRODUCTION_RECEIPT
+  RELEASE
+  SALES_HANDOVER
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  REVERSAL
+}
+
+enum HandoverStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+// ─────────────────────────── Identity & access ───────────────────────
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  name                String
+  /// Stored lower-case; employees often have no e-mail address.
+  username            String    @unique
+  passwordHash        String    @map("password_hash")
+  role                UserRole
+  employeeId          String?   @unique @map("employee_id") @db.Uuid
+  isActive            Boolean   @default(true) @map("is_active")
+  failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime? @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt         DateTime? @map("last_login_at") @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  employee               Employee?               @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  sessions               Session[]
+  purchases              Purchase[]
+  materialMovements      MaterialStockMovement[]
+  recipeVersions         RecipeVersion[]
+  productionPlans        ProductionPlan[]
+  productionOrders       ProductionOrder[]       @relation("OrderCreatedBy")
+  materialExceptions     ProductionOrder[]       @relation("OrderExceptionBy")
+  assignmentsMade        ProductionAssignment[]
+  materialBatches        MaterialBatch[]
+  materialIssues         MaterialIssue[]
+  reviewedReports        ProductionReport[]
+  finishedGoodsMovements FinishedGoodsMovement[]
+  salesHandovers         SalesHandover[]
+  auditLogs              AuditLog[]
+
+  @@map("users")
+}
+
+/// Opaque server-side sessions. Only a SHA-256 hash of the cookie token is stored.
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  tokenHash String   @unique @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Employee {
+  id           String         @id @default(uuid()) @db.Uuid
+  employeeCode String         @unique @map("employee_code")
+  fullName     String         @map("full_name")
+  phone        String?
+  address      String?
+  joiningDate  DateTime?      @map("joining_date") @db.Date
+  status       EmployeeStatus @default(ACTIVE)
+  notes        String?
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user        User?
+  assignments ProductionAssignment[]
+  teams       ProductionTeamMember[]
+  reports     ProductionReport[]
+
+  @@index([status])
+  @@index([fullName])
+  @@map("employees")
+}
+
+/// A named group of employees that can be put on an order together.
+model ProductionTeam {
+  id        String   @id @default(uuid()) @db.Uuid
+  teamName  String   @unique @map("team_name")
+  notes     String?
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  members ProductionTeamMember[]
+  orders  ProductionOrderTeam[]
+
+  @@map("production_teams")
+}
+
+model ProductionTeamMember {
+  teamId     String   @map("team_id") @db.Uuid
+  employeeId String   @map("employee_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  team     ProductionTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  employee Employee       @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@id([teamId, employeeId])
+  @@index([employeeId])
+  @@map("production_team_members")
+}
+
+// ─────────────────────────── Master data ─────────────────────────────
+
+model Supplier {
+  id            String   @id @default(uuid()) @db.Uuid
+  supplierName  String   @unique @map("supplier_name")
+  contactPerson String?  @map("contact_person")
+  phone         String?
+  email         String?
+  address       String?
+  notes         String?
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  purchases Purchase[]
+
+  @@map("suppliers")
+}
+
+model MeasurementUnit {
+  id                     String        @id @default(uuid()) @db.Uuid
+  name                   String        @unique
+  code                   String        @unique
+  dimension              UnitDimension
+  /// How many base units (g, ml, pc) make up one of this unit.
+  conversionFactorToBase Decimal       @map("conversion_factor_to_base") @db.Decimal(18, 6)
+  isActive               Boolean       @default(true) @map("is_active")
+  createdAt              DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  baseForMaterials     RawMaterial[]       @relation("MaterialBaseUnit")
+  purchaseForMaterials RawMaterial[]       @relation("MaterialPurchaseUnit")
+  purchaseItems        PurchaseItem[]
+  products             Product[]
+  recipeYields         RecipeVersion[]
+  recipeIngredients    RecipeIngredient[]
+  materialIssueItems   MaterialIssueItem[]
+
+  @@index([dimension])
+  @@map("measurement_units")
+}
+
+model RawMaterial {
+  id                    String   @id @default(uuid()) @db.Uuid
+  materialCode          String   @unique @map("material_code")
+  materialName          String   @unique @map("material_name")
+  category              String?
+  description           String?
+  baseUnitId            String   @map("base_unit_id") @db.Uuid
+  minimumStockBase      Decimal  @default(0) @map("minimum_stock_base") @db.Decimal(18, 4)
+  defaultPurchaseUnitId String?  @map("default_purchase_unit_id") @db.Uuid
+  isActive              Boolean  @default(true) @map("is_active")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  baseUnit            MeasurementUnit             @relation("MaterialBaseUnit", fields: [baseUnitId], references: [id], onDelete: Restrict)
+  defaultPurchaseUnit MeasurementUnit?            @relation("MaterialPurchaseUnit", fields: [defaultPurchaseUnitId], references: [id], onDelete: Restrict)
+  purchaseItems       PurchaseItem[]
+  balances            MaterialStockBalance[]
+  batches             MaterialBatch[]
+  batchBalances       MaterialBatchBalance[]
+  movements           MaterialStockMovement[]
+  recipeIngredients   RecipeIngredient[]
+  orderIngredients    ProductionOrderIngredient[]
+  issueItems          MaterialIssueItem[]
+  reportMaterials     ProductionReportMaterial[]
+
+  @@index([category])
+  @@index([isActive])
+  @@map("raw_materials")
+}
+
+// ─────────────────────────── Purchasing ──────────────────────────────
+
+model Purchase {
+  id             String         @id @default(uuid()) @db.Uuid
+  purchaseNumber String         @unique @map("purchase_number")
+  supplierId     String         @map("supplier_id") @db.Uuid
+  purchaseDate   DateTime       @map("purchase_date") @db.Date
+  invoiceNumber  String?        @map("invoice_number")
+  totalAmount    Decimal        @default(0) @map("total_amount") @db.Decimal(14, 2)
+  notes          String?
+  status         PurchaseStatus @default(DRAFT)
+  createdById    String         @map("created_by") @db.Uuid
+  postedAt       DateTime?      @map("posted_at") @db.Timestamptz(3)
+  cancelledAt    DateTime?      @map("cancelled_at") @db.Timestamptz(3)
+  cancelReason   String?        @map("cancel_reason")
+  idempotencyKey String?        @unique @map("idempotency_key")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  supplier  Supplier                @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdBy User                    @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items     PurchaseItem[]
+  movements MaterialStockMovement[]
+
+  @@index([supplierId])
+  @@index([purchaseDate])
+  @@index([status])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id                       String    @id @default(uuid()) @db.Uuid
+  purchaseId               String    @map("purchase_id") @db.Uuid
+  rawMaterialId            String    @map("raw_material_id") @db.Uuid
+  quantity                 Decimal   @db.Decimal(18, 4)
+  unitId                   String    @map("unit_id") @db.Uuid
+  conversionFactorSnapshot Decimal   @map("conversion_factor_snapshot") @db.Decimal(18, 6)
+  quantityBase             Decimal   @map("quantity_base") @db.Decimal(18, 4)
+  /// Null when the rate was not known at the time of recording.
+  unitPrice                Decimal?  @map("unit_price") @db.Decimal(14, 2)
+  totalPrice               Decimal   @default(0) @map("total_price") @db.Decimal(14, 2)
+  /// The last day the material may be used. Copied to the batch when the purchase is posted.
+  expiryDate               DateTime? @map("expiry_date") @db.Date
+  supplierBatchNumber      String?   @map("supplier_batch_number")
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  purchase    Purchase        @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  rawMaterial RawMaterial     @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  unit        MeasurementUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  batch       MaterialBatch?
+
+  @@index([purchaseId])
+  @@index([rawMaterialId])
+  @@map("purchase_items")
+}
+
+// ─────────────────────────── Raw-material stock ──────────────────────
+
+/// One delivery of one material, with its own quantity, price and expiry date.
+/// Stock that did not come from a purchase (opening stock, count differences) has a batch too.
+model MaterialBatch {
+  id                   String    @id @default(uuid()) @db.Uuid
+  batchNumber          String    @unique @map("batch_number")
+  rawMaterialId        String    @map("raw_material_id") @db.Uuid
+  purchaseItemId       String?   @unique @map("purchase_item_id") @db.Uuid
+  supplierBatchNumber  String?   @map("supplier_batch_number")
+  receivedDate         DateTime  @map("received_date") @db.Date
+  /// The last day the material may be used; null when it has none or it is unknown.
+  expiryDate           DateTime? @map("expiry_date") @db.Date
+  receivedQuantityBase Decimal   @map("received_quantity_base") @db.Decimal(18, 4)
+  /// Price of the received quantity; null when not known.
+  totalPrice           Decimal?  @map("total_price") @db.Decimal(14, 2)
+  notes                String?
+  createdById          String    @map("created_by") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  rawMaterial  RawMaterial             @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  purchaseItem PurchaseItem?           @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
+  createdBy    User                    @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  balances     MaterialBatchBalance[]
+  movements    MaterialStockMovement[]
+  issueItems   MaterialIssueItem[]
+
+  @@unique([id, rawMaterialId])
+  @@index([rawMaterialId, expiryDate])
+  @@index([expiryDate])
+  @@map("material_batches")
+}
+
+/// How much of a batch is where. Per material these rows add up to material_stock_balances.
+model MaterialBatchBalance {
+  id                String      @id @default(uuid()) @db.Uuid
+  batchId           String      @map("batch_id") @db.Uuid
+  rawMaterialId     String      @map("raw_material_id") @db.Uuid
+  bucketType        StockBucket @map("bucket_type")
+  productionOrderId String?     @map("production_order_id") @db.Uuid
+  quantityBase      Decimal     @default(0) @map("quantity_base") @db.Decimal(18, 4)
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  batch           MaterialBatch    @relation(fields: [batchId, rawMaterialId], references: [id, rawMaterialId], onDelete: Restrict)
+  rawMaterial     RawMaterial      @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  productionOrder ProductionOrder? @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+
+  @@index([rawMaterialId, bucketType])
+  @@index([productionOrderId])
+  @@map("material_batch_balances")
+}
+
+/// Transactionally maintained balance. The ledger below is the source of truth.
+model MaterialStockBalance {
+  id                String      @id @default(uuid()) @db.Uuid
+  rawMaterialId     String      @map("raw_material_id") @db.Uuid
+  bucketType        StockBucket @map("bucket_type")
+  productionOrderId String?     @map("production_order_id") @db.Uuid
+  quantityBase      Decimal     @default(0) @map("quantity_base") @db.Decimal(18, 4)
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  rawMaterial     RawMaterial      @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  productionOrder ProductionOrder? @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+
+  @@index([rawMaterialId, bucketType])
+  @@index([productionOrderId])
+  @@map("material_stock_balances")
+}
+
+/// Append-only ledger (UPDATE and DELETE are blocked by a database trigger).
+/// Every row belongs to one batch; one action that takes from two batches writes two rows.
+model MaterialStockMovement {
+  id                 String               @id @default(uuid()) @db.Uuid
+  rawMaterialId      String               @map("raw_material_id") @db.Uuid
+  batchId            String               @map("batch_id") @db.Uuid
+  movementType       MaterialMovementType @map("movement_type")
+  fromBucket         StockBucket?         @map("from_bucket")
+  toBucket           StockBucket?         @map("to_bucket")
+  productionOrderId  String?              @map("production_order_id") @db.Uuid
+  purchaseId         String?              @map("purchase_id") @db.Uuid
+  materialIssueId    String?              @map("material_issue_id") @db.Uuid
+  productionReportId String?              @map("production_report_id") @db.Uuid
+  /// Set on REVERSAL rows; unique, so a movement can be reversed only once.
+  reversalOfId       String?              @unique @map("reversal_of_id") @db.Uuid
+  adjustmentReason   AdjustmentReason?    @map("adjustment_reason")
+  quantityBase       Decimal              @map("quantity_base") @db.Decimal(18, 4)
+  referenceNumber    String?              @map("reference_number")
+  notes              String?
+  createdById        String               @map("created_by") @db.Uuid
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  idempotencyKey     String               @unique @map("idempotency_key")
+
+  rawMaterial      RawMaterial            @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  batch            MaterialBatch          @relation(fields: [batchId, rawMaterialId], references: [id, rawMaterialId], onDelete: Restrict)
+  productionOrder  ProductionOrder?       @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  purchase         Purchase?              @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  materialIssue    MaterialIssue?         @relation(fields: [materialIssueId], references: [id], onDelete: Restrict)
+  productionReport ProductionReport?      @relation(fields: [productionReportId], references: [id], onDelete: Restrict)
+  reversalOf       MaterialStockMovement? @relation("MaterialReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy       MaterialStockMovement? @relation("MaterialReversal")
+  createdBy        User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([rawMaterialId, createdAt])
+  @@index([batchId])
+  @@index([movementType, createdAt])
+  @@index([productionOrderId])
+  @@index([purchaseId])
+  @@index([materialIssueId])
+  @@index([productionReportId])
+  @@index([createdAt])
+  @@map("material_stock_movements")
+}
+
+// ─────────────────────────── Products & recipes ──────────────────────
+
+model Product {
+  id               String        @id @default(uuid()) @db.Uuid
+  productCode      String        @unique @map("product_code")
+  productName      String        @unique @map("product_name")
+  category         String?
+  description      String?
+  packetSize       Decimal       @map("packet_size") @db.Decimal(18, 4)
+  packetSizeUnitId String        @map("packet_size_unit_id") @db.Uuid
+  sellingPrice     Decimal?      @map("selling_price") @db.Decimal(14, 2)
+  status           ProductStatus @default(ACTIVE)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  packetSizeUnit         MeasurementUnit         @relation(fields: [packetSizeUnitId], references: [id], onDelete: Restrict)
+  recipeVersions         RecipeVersion[]
+  productionOrders       ProductionOrder[]
+  finishedGoodsBalance   FinishedGoodsBalance?
+  finishedGoodsMovements FinishedGoodsMovement[]
+  handoverItems          SalesHandoverItem[]
+
+  @@index([status])
+  @@index([category])
+  @@map("products")
+}
+
+/// Only DRAFT versions are editable. ACTIVE and ARCHIVED versions are frozen.
+model RecipeVersion {
+  id                      String       @id @default(uuid()) @db.Uuid
+  productId               String       @map("product_id") @db.Uuid
+  versionNumber           Int          @map("version_number")
+  preparationInstructions String?      @map("preparation_instructions")
+  mixingInstructions      String?      @map("mixing_instructions")
+  packagingInstructions   String?      @map("packaging_instructions")
+  yieldPerPacket          Decimal?     @map("yield_per_packet") @db.Decimal(18, 4)
+  yieldUnitId             String?      @map("yield_unit_id") @db.Uuid
+  effectiveFrom           DateTime?    @map("effective_from") @db.Timestamptz(3)
+  status                  RecipeStatus @default(DRAFT)
+  createdById             String       @map("created_by") @db.Uuid
+  createdAt               DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  product          Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  yieldUnit        MeasurementUnit?   @relation(fields: [yieldUnitId], references: [id], onDelete: Restrict)
+  createdBy        User               @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  ingredients      RecipeIngredient[]
+  productionOrders ProductionOrder[]
+
+  @@unique([productId, versionNumber])
+  @@index([status])
+  @@map("recipe_versions")
+}
+
+model RecipeIngredient {
+  id                    String   @id @default(uuid()) @db.Uuid
+  recipeVersionId       String   @map("recipe_version_id") @db.Uuid
+  rawMaterialId         String   @map("raw_material_id") @db.Uuid
+  quantityPerPacket     Decimal  @map("quantity_per_packet") @db.Decimal(18, 4)
+  unitId                String   @map("unit_id") @db.Uuid
+  quantityPerPacketBase Decimal  @map("quantity_per_packet_base") @db.Decimal(18, 4)
+  preparationNotes      String?  @map("preparation_notes")
+  sequence              Int
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  recipeVersion RecipeVersion   @relation(fields: [recipeVersionId], references: [id], onDelete: Cascade)
+  rawMaterial   RawMaterial     @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  unit          MeasurementUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@unique([recipeVersionId, rawMaterialId])
+  @@index([rawMaterialId])
+  @@map("recipe_ingredients")
+}
+
+// ─────────────────────────── Production ──────────────────────────────
+
+model ProductionPlan {
+  id                     String     @id @default(uuid()) @db.Uuid
+  planNumber             String     @unique @map("plan_number")
+  productionDate         DateTime   @map("production_date") @db.Date
+  title                  String?
+  notes                  String?
+  status                 PlanStatus @default(DRAFT)
+  /// Documented owner authorisation to activate despite a stock shortage.
+  shortageOverrideReason String?    @map("shortage_override_reason")
+  idempotencyKey         String?    @unique @map("idempotency_key")
+  createdById            String     @map("created_by") @db.Uuid
+  createdAt              DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  createdBy User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  orders    ProductionOrder[]
+
+  @@index([productionDate])
+  @@index([status])
+  @@map("production_plans")
+}
+
+model ProductionOrder {
+  id                      String        @id @default(uuid()) @db.Uuid
+  orderNumber             String        @unique @map("order_number")
+  productionPlanId        String        @map("production_plan_id") @db.Uuid
+  productId               String        @map("product_id") @db.Uuid
+  recipeVersionId         String        @map("recipe_version_id") @db.Uuid
+  productNameSnapshot     String        @map("product_name_snapshot")
+  packetSizeSnapshot      Decimal       @map("packet_size_snapshot") @db.Decimal(18, 4)
+  packetUnitCodeSnapshot  String        @map("packet_unit_code_snapshot")
+  targetPackets           Int           @map("target_packets")
+  /// Extra packets above target that the owner has explicitly authorised.
+  overproductionAllowance Int           @default(0) @map("overproduction_allowance")
+  completedGoodPackets    Int           @default(0) @map("completed_good_packets")
+  rejectedPackets         Int           @default(0) @map("rejected_packets")
+  priority                OrderPriority @default(NORMAL)
+  status                  OrderStatus   @default(DRAFT)
+  instructions            String?
+  shortfallReason         String?       @map("shortfall_reason")
+  cancelReason            String?       @map("cancel_reason")
+  /// Documented owner authorisation to start before every ingredient is issued.
+  materialExceptionReason String?       @map("material_exception_reason")
+  materialExceptionById   String?       @map("material_exception_by") @db.Uuid
+  materialExceptionAt     DateTime?     @map("material_exception_at") @db.Timestamptz(3)
+  plannedStartAt          DateTime?     @map("planned_start_at") @db.Timestamptz(3)
+  plannedEndAt            DateTime?     @map("planned_end_at") @db.Timestamptz(3)
+  actualStartAt           DateTime?     @map("actual_start_at") @db.Timestamptz(3)
+  actualCompletedAt       DateTime?     @map("actual_completed_at") @db.Timestamptz(3)
+  createdById             String        @map("created_by") @db.Uuid
+  version                 Int           @default(1)
+  createdAt               DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  productionPlan         ProductionPlan              @relation(fields: [productionPlanId], references: [id], onDelete: Restrict)
+  product                Product                     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  recipeVersion          RecipeVersion               @relation(fields: [recipeVersionId], references: [id], onDelete: Restrict)
+  createdBy              User                        @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  materialExceptionBy    User?                       @relation("OrderExceptionBy", fields: [materialExceptionById], references: [id], onDelete: Restrict)
+  ingredients            ProductionOrderIngredient[]
+  assignments            ProductionAssignment[]
+  teams                  ProductionOrderTeam[]
+  materialIssues         MaterialIssue[]
+  reports                ProductionReport[]
+  balances               MaterialStockBalance[]
+  batchBalances          MaterialBatchBalance[]
+  materialMovements      MaterialStockMovement[]
+  finishedGoodsMovements FinishedGoodsMovement[]
+
+  @@index([productionPlanId])
+  @@index([productId])
+  @@index([recipeVersionId])
+  @@index([status])
+  @@index([actualCompletedAt])
+  @@map("production_orders")
+}
+
+/// Ingredient requirement frozen at planning time.
+model ProductionOrderIngredient {
+  id                          String   @id @default(uuid()) @db.Uuid
+  productionOrderId           String   @map("production_order_id") @db.Uuid
+  rawMaterialId               String   @map("raw_material_id") @db.Uuid
+  recipeQuantityPerPacketBase Decimal  @map("recipe_quantity_per_packet_base") @db.Decimal(18, 4)
+  totalRequiredBase           Decimal  @map("total_required_base") @db.Decimal(18, 4)
+  materialNameSnapshot        String   @map("material_name_snapshot")
+  unitCodeSnapshot            String   @map("unit_code_snapshot")
+  preparationNotes            String?  @map("preparation_notes")
+  sequence                    Int
+  createdAt                   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  rawMaterial     RawMaterial     @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+
+  @@unique([productionOrderId, rawMaterialId])
+  @@index([rawMaterialId])
+  @@map("production_order_ingredients")
+}
+
+/// Teams put on an order. Their members get rows in production_assignments.
+model ProductionOrderTeam {
+  productionOrderId String   @map("production_order_id") @db.Uuid
+  teamId            String   @map("team_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  team            ProductionTeam  @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@id([productionOrderId, teamId])
+  @@index([teamId])
+  @@map("production_order_teams")
+}
+
+/// Who may see and work on an order: chosen one by one, through a team, or both.
+model ProductionAssignment {
+  id                String   @id @default(uuid()) @db.Uuid
+  productionOrderId String   @map("production_order_id") @db.Uuid
+  employeeId        String   @map("employee_id") @db.Uuid
+  assignedById      String   @map("assigned_by") @db.Uuid
+  assignedAt        DateTime @default(now()) @map("assigned_at") @db.Timestamptz(3)
+  isActive          Boolean  @default(true) @map("is_active")
+  /// Chosen personally, not only as a member of a team.
+  isDirect          Boolean  @default(true) @map("is_direct")
+  notes             String?
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  productionOrder ProductionOrder @relation(fields: [productionOrderId], references: [id], onDelete: Cascade)
+  employee        Employee        @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  assignedBy      User            @relation(fields: [assignedById], references: [id], onDelete: Restrict)
+
+  @@unique([productionOrderId, employeeId])
+  @@index([employeeId, isActive])
+  @@map("production_assignments")
+}
+
+model MaterialIssue {
+  id                String              @id @default(uuid()) @db.Uuid
+  issueNumber       String              @unique @map("issue_number")
+  productionOrderId String              @map("production_order_id") @db.Uuid
+  issuedById        String              @map("issued_by") @db.Uuid
+  issueDate         DateTime            @map("issue_date") @db.Date
+  status            MaterialIssueStatus @default(DRAFT)
+  notes             String?
+  postedAt          DateTime?           @map("posted_at") @db.Timestamptz(3)
+  cancelledAt       DateTime?           @map("cancelled_at") @db.Timestamptz(3)
+  cancelReason      String?             @map("cancel_reason")
+  idempotencyKey    String?             @unique @map("idempotency_key")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  productionOrder ProductionOrder         @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  issuedBy        User                    @relation(fields: [issuedById], references: [id], onDelete: Restrict)
+  items           MaterialIssueItem[]
+  movements       MaterialStockMovement[]
+
+  @@index([productionOrderId, status])
+  @@index([issueDate])
+  @@map("material_issues")
+}
+
+model MaterialIssueItem {
+  id                    String   @id @default(uuid()) @db.Uuid
+  materialIssueId       String   @map("material_issue_id") @db.Uuid
+  rawMaterialId         String   @map("raw_material_id") @db.Uuid
+  /// What was still outstanding for the order when this issue was prepared.
+  requestedQuantityBase Decimal  @map("requested_quantity_base") @db.Decimal(18, 4)
+  issuedQuantityBase    Decimal  @map("issued_quantity_base") @db.Decimal(18, 4)
+  /// The batch the owner chose; null means the one that expires first.
+  batchId               String?  @map("batch_id") @db.Uuid
+  unitId                String   @map("unit_id") @db.Uuid
+  notes                 String?
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  materialIssue MaterialIssue   @relation(fields: [materialIssueId], references: [id], onDelete: Cascade)
+  batch         MaterialBatch?  @relation(fields: [batchId, rawMaterialId], references: [id, rawMaterialId], onDelete: Restrict)
+  rawMaterial   RawMaterial     @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+  unit          MeasurementUnit @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@unique([materialIssueId, rawMaterialId])
+  @@index([rawMaterialId])
+  @@index([batchId])
+  @@map("material_issue_items")
+}
+
+/// One production increment. Submission uses the material and holds the packets for review,
+/// approval releases the packets for sale, rejection reverses everything.
+model ProductionReport {
+  id                  String       @id @default(uuid()) @db.Uuid
+  reportNumber        String       @unique @map("report_number")
+  productionOrderId   String       @map("production_order_id") @db.Uuid
+  employeeId          String       @map("employee_id") @db.Uuid
+  reportDate          DateTime     @map("report_date") @db.Date
+  goodPacketsProduced Int          @default(0) @map("good_packets_produced")
+  rejectedPackets     Int          @default(0) @map("rejected_packets")
+  notes               String?
+  status              ReportStatus @default(DRAFT)
+  submittedAt         DateTime?    @map("submitted_at") @db.Timestamptz(3)
+  reviewedById        String?      @map("reviewed_by") @db.Uuid
+  reviewedAt          DateTime?    @map("reviewed_at") @db.Timestamptz(3)
+  reviewNotes         String?      @map("review_notes")
+  /// The rejected report that this one corrects. Each report is corrected at most once.
+  replacesReportId    String?      @unique @map("replaces_report_id") @db.Uuid
+  idempotencyKey      String?      @unique @map("idempotency_key")
+  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  replacesReport         ProductionReport?          @relation("ReportCorrection", fields: [replacesReportId], references: [id], onDelete: Restrict)
+  replacedBy             ProductionReport?          @relation("ReportCorrection")
+  productionOrder        ProductionOrder            @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  employee               Employee                   @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  reviewedBy             User?                      @relation(fields: [reviewedById], references: [id], onDelete: Restrict)
+  materials              ProductionReportMaterial[]
+  materialMovements      MaterialStockMovement[]
+  finishedGoodsMovements FinishedGoodsMovement[]
+
+  @@index([productionOrderId, status])
+  @@index([employeeId, reportDate])
+  @@index([reportDate, status])
+  @@map("production_reports")
+}
+
+model ProductionReportMaterial {
+  id                 String   @id @default(uuid()) @db.Uuid
+  productionReportId String   @map("production_report_id") @db.Uuid
+  rawMaterialId      String   @map("raw_material_id") @db.Uuid
+  actualConsumedBase Decimal  @default(0) @map("actual_consumed_base") @db.Decimal(18, 4)
+  returnedBase       Decimal  @default(0) @map("returned_base") @db.Decimal(18, 4)
+  wastedBase         Decimal  @default(0) @map("wasted_base") @db.Decimal(18, 4)
+  wastageReason      String?  @map("wastage_reason")
+  notes              String?
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  productionReport ProductionReport @relation(fields: [productionReportId], references: [id], onDelete: Cascade)
+  rawMaterial      RawMaterial      @relation(fields: [rawMaterialId], references: [id], onDelete: Restrict)
+
+  @@unique([productionReportId, rawMaterialId])
+  @@index([rawMaterialId])
+  @@map("production_report_materials")
+}
+
+// ─────────────────────────── Finished goods & handover ───────────────
+
+model FinishedGoodsBalance {
+  id               String   @id @default(uuid()) @db.Uuid
+  productId        String   @unique @map("product_id") @db.Uuid
+  /// Approved packets that can be sold.
+  availablePackets Int      @default(0) @map("available_packets")
+  /// Reported packets that wait for the owner's approval.
+  heldPackets      Int      @default(0) @map("held_packets")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@map("finished_goods_balances")
+}
+
+/// Append-only ledger. quantityPackets is signed: positive in, negative out.
+/// Approval writes two RELEASE rows: out of HELD and into AVAILABLE.
+model FinishedGoodsMovement {
+  id                 String                    @id @default(uuid()) @db.Uuid
+  productId          String                    @map("product_id") @db.Uuid
+  movementType       FinishedGoodsMovementType @map("movement_type")
+  bucket             PacketBucket              @default(AVAILABLE)
+  quantityPackets    Int                       @map("quantity_packets")
+  productionOrderId  String?                   @map("production_order_id") @db.Uuid
+  productionReportId String?                   @map("production_report_id") @db.Uuid
+  salesHandoverId    String?                   @map("sales_handover_id") @db.Uuid
+  reversalOfId       String?                   @unique @map("reversal_of_id") @db.Uuid
+  adjustmentReason   AdjustmentReason?         @map("adjustment_reason")
+  referenceNumber    String?                   @map("reference_number")
+  notes              String?
+  createdById        String                    @map("created_by") @db.Uuid
+  createdAt          DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  idempotencyKey     String                    @unique @map("idempotency_key")
+
+  product          Product                @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productionOrder  ProductionOrder?       @relation(fields: [productionOrderId], references: [id], onDelete: Restrict)
+  productionReport ProductionReport?      @relation(fields: [productionReportId], references: [id], onDelete: Restrict)
+  salesHandover    SalesHandover?         @relation(fields: [salesHandoverId], references: [id], onDelete: Restrict)
+  reversalOf       FinishedGoodsMovement? @relation("FinishedReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy       FinishedGoodsMovement? @relation("FinishedReversal")
+  createdBy        User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([productId, createdAt])
+  @@index([movementType, createdAt])
+  @@index([productionOrderId])
+  @@index([productionReportId])
+  @@index([salesHandoverId])
+  @@map("finished_goods_movements")
+}
+
+model SalesHandover {
+  id             String         @id @default(uuid()) @db.Uuid
+  handoverNumber String         @unique @map("handover_number")
+  handoverDate   DateTime       @map("handover_date") @db.Date
+  handedOverById String         @map("handed_over_by") @db.Uuid
+  receivedBy     String         @map("received_by")
+  notes          String?
+  status         HandoverStatus @default(DRAFT)
+  confirmedAt    DateTime?      @map("confirmed_at") @db.Timestamptz(3)
+  cancelledAt    DateTime?      @map("cancelled_at") @db.Timestamptz(3)
+  cancelReason   String?        @map("cancel_reason")
+  idempotencyKey String?        @unique @map("idempotency_key")
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  handedOverBy User                    @relation(fields: [handedOverById], references: [id], onDelete: Restrict)
+  items        SalesHandoverItem[]
+  movements    FinishedGoodsMovement[]
+
+  @@index([handoverDate])
+  @@index([status])
+  @@map("sales_handovers")
+}
+
+model SalesHandoverItem {
+  id              String   @id @default(uuid()) @db.Uuid
+  salesHandoverId String   @map("sales_handover_id") @db.Uuid
+  productId       String   @map("product_id") @db.Uuid
+  quantityPackets Int      @map("quantity_packets")
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  salesHandover SalesHandover @relation(fields: [salesHandoverId], references: [id], onDelete: Cascade)
+  product       Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([salesHandoverId, productId])
+  @@index([productId])
+  @@map("sales_handover_items")
+}
+
+// ─────────────────────────── Cross-cutting ───────────────────────────
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  oldValues  Json?    @map("old_values")
+  newValues  Json?    @map("new_values")
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+/// Gap-tolerant document numbering, one row per document type and year.
+model DocumentCounter {
+  key       String   @id
+  lastValue Int      @default(0) @map("last_value")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("document_counters")
+}
+
+/// Single row (id = 1) with the business details shown in the app and on printouts.
+model AppSetting {
+  id           Int      @id @default(1)
+  businessName String   @default("Food Mix Manufacturing") @map("business_name")
+  address      String?
+  phone        String?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("app_settings")
+}
